@@ -1,0 +1,1117 @@
+from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, ConversationHandler
+import logging
+import sqlite3
+from datetime import datetime
+import json
+
+# توکن ربات شما
+BOT_TOKEN = "8216881954:AAEs4V-Riv2KfJEc8SPbekM_TCAKDSADqL8"
+
+# تنظیمات لاگ
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
+)
+
+# حالت‌های مختلف Conversation
+(
+    MAIN_MENU, CONSULTATION, GET_NAME, GET_FAMILY, GET_AGE, 
+    GET_JOB, GET_HEIGHT, GET_WEIGHT, INJURY_INFO, TRAINING_EXPERIENCE,
+    TRAINING_DURATION, TRAINING_SESSIONS, PACKAGE_SELECTION, PAYMENT, PHOTOS, 
+    REHAB_SELECTION, VIP_INFO, CORRECTIVE_MENU, REHAB_PACKAGE_SELECTION,
+    REHAB_INJURY_TYPE, REHAB_DOCTOR_VISIT, PACKAGE_INFO, PAYMENT_CONFIRMATION,
+    VIP_PACKAGE_INFO, REHAB_DIAGNOSIS, REHAB_PACKAGE_INFO, REHAB_PAYMENT_CONFIRMATION,
+    INJURY_DETAILS, FITNESS_INJURY_DETAILS
+) = range(29)
+
+# اطلاعات حساب
+BANK_ACCOUNT = "5859831821276895"
+BANK_NAME = "بانک تجارت"
+ACCOUNT_NAME = "امیررضا دانشفر"
+
+# آیدی ادمین برای دریافت اطلاعات
+ADMIN_CHAT_ID = "2126528625"
+
+# ایجاد دیتابیس
+def init_database():
+    conn = sqlite3.connect('fitness_bot.db', check_same_thread=False)
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            username TEXT,
+            first_name TEXT,
+            last_name TEXT,
+            phone TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            package_type TEXT,
+            personal_info TEXT,
+            injury_info TEXT,
+            training_info TEXT,
+            selected_package TEXT,
+            payment_amount TEXT,
+            status TEXT DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS consultations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            question TEXT,
+            status TEXT DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    conn.commit()
+    conn.close()
+
+def save_user(user_id, username, first_name, last_name):
+    conn = sqlite3.connect('fitness_bot.db', check_same_thread=False)
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+        INSERT OR REPLACE INTO users (user_id, username, first_name, last_name)
+        VALUES (?, ?, ?, ?)
+    ''', (user_id, username, first_name, last_name))
+    
+    conn.commit()
+    conn.close()
+
+def save_request(user_id, package_type, personal_info, injury_info, training_info, selected_package, payment_amount):
+    conn = sqlite3.connect('fitness_bot.db', check_same_thread=False)
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+        INSERT INTO requests (user_id, package_type, personal_info, injury_info, training_info, selected_package, payment_amount)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    ''', (user_id, package_type, json.dumps(personal_info), json.dumps(injury_info), json.dumps(training_info), selected_package, payment_amount))
+    
+    conn.commit()
+    conn.close()
+
+def save_consultation(user_id, question):
+    conn = sqlite3.connect('fitness_bot.db', check_same_thread=False)
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+        INSERT INTO consultations (user_id, question)
+        VALUES (?, ?)
+    ''', (user_id, question))
+    
+    conn.commit()
+    conn.close()
+
+async def send_to_admin(context, message, user_info=None, user_id=None):
+    try:
+        if user_info:
+            message += f"\n\n👤 اطلاعات کاربر:\n{user_info}"
+        if user_id:
+            message += f"\n🆔 آیدی کاربر: @{user_id}" if user_id else f"\n🆔 آیدی عددی: {user_id}"
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=message)
+    except Exception as e:
+        print(f"خطا در ارسال به ادمین: {e}")
+
+# منوی اصلی
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
+    
+    user = update.message.from_user
+    save_user(user.id, user.username, user.first_name, user.last_name)
+    
+    keyboard = [
+        ["مشاوره"],
+        ["پکیج لاغری"],
+        ["پکیج تناسب اندام"],
+        ["حرکات اصلاحی و بازتوانی"],
+        ["vip-pri اصلاح پاسچر"]
+    ]
+    
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text(
+        "به ربات ورزشی اسکارناین خوش آمدید! لطفاً یکی از گزینه‌های زیر را انتخاب کنید:",
+        reply_markup=reply_markup
+    )
+    return MAIN_MENU
+
+# مدیریت منوی اصلی
+async def handle_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "مشاوره":
+        await update.message.reply_text(
+            "سوالی که دارید را بپرسید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return CONSULTATION
+    
+    elif text == "پکیج لاغری":
+        context.user_data['package_type'] = 'weightloss'
+        await update.message.reply_text(
+            "لطفاً نام خود را وارد کنید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return GET_NAME
+    
+    elif text == "پکیج تناسب اندام":
+        context.user_data['package_type'] = 'fitness'
+        await update.message.reply_text(
+            "لطفاً نام خود را وارد کنید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return GET_NAME
+    
+    elif text == "حرکات اصلاحی و بازتوانی":
+        keyboard = [["حرکات اصلاحی", "بازتوانی"], ["برگشت به منوی اصلی"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(
+            "لطفاً نوع خدمت مورد نظر را انتخاب کنید:",
+            reply_markup=reply_markup
+        )
+        return REHAB_SELECTION
+    
+    elif text == "vip-pri اصلاح پاسچر":
+        await update.message.reply_text(
+            "این پکیج فعلاً در شهرستان آمل و شهرهای اطراف فعال میباشد.",
+            reply_markup=ReplyKeyboardMarkup([["ادامه"], ["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return VIP_INFO
+
+# مدیریت مشاوره - مشکل اول حل شد
+async def handle_consultation(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    # اگر کاربر سوال پرسیده
+    question = update.message.text
+    user = update.message.from_user
+    
+    save_consultation(user.id, question)
+    
+    user_info = f"👤 کاربر: {user.first_name} {user.last_name or ''}"
+    await send_to_admin(context, "📩 درخواست مشاوره جدید:", user_info, user.username)
+    
+    await update.message.reply_text(
+        "✅ سوال شما ثبت شد. کارشناس ما در سریع‌ترین زمان ممکن پاسخگو خواهد بود.",
+        reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+    )
+    return MAIN_MENU
+
+# دریافت مشخصات
+async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    context.user_data['name'] = update.message.text
+    await update.message.reply_text(
+        "لطفاً نام‌خانوادگی خود را وارد کنید:", 
+        reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+    )
+    return GET_FAMILY
+
+async def get_family(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        await update.message.reply_text(
+            "لطفاً نام خود را وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return GET_NAME
+    
+    context.user_data['family'] = update.message.text
+    await update.message.reply_text(
+        "لطفاً سن خود را وارد کنید:", 
+        reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+    )
+    return GET_AGE
+
+async def get_age(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        await update.message.reply_text(
+            "لطفاً نام‌خانوادگی خود را وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_FAMILY
+    
+    try:
+        age = int(update.message.text)
+        if age < 10 or age > 100:
+            await update.message.reply_text(
+                "لطفاً سن معتبری بین 10 تا 100 وارد کنید:", 
+                reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+            )
+            return GET_AGE
+        context.user_data['age'] = age
+        await update.message.reply_text(
+            "لطفاً شغل خود را وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_JOB
+    except ValueError:
+        await update.message.reply_text(
+            "لطفاً سن را به صورت عدد وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_AGE
+
+async def get_job(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        await update.message.reply_text(
+            "لطفاً سن خود را وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_AGE
+    
+    context.user_data['job'] = update.message.text
+    await update.message.reply_text(
+        "لطفاً قد خود را به سانتی‌متر وارد کنید:", 
+        reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+    )
+    return GET_HEIGHT
+
+async def get_height(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        await update.message.reply_text(
+            "لطفاً شغل خود را وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_JOB
+    
+    try:
+        height = float(update.message.text)
+        if height < 100 or height > 250:
+            await update.message.reply_text(
+                "لطفاً قد معتبری بین 100 تا 250 سانتی‌متر وارد کنید:", 
+                reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+            )
+            return GET_HEIGHT
+        context.user_data['height'] = height
+        await update.message.reply_text(
+            "لطفاً وزن خود را به کیلوگرم وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_WEIGHT
+    except ValueError:
+        await update.message.reply_text(
+            "لطفاً قد را به صورت عدد وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_HEIGHT
+
+async def get_weight(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        await update.message.reply_text(
+            "لطفاً قد خود را به سانتی‌متر وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_HEIGHT
+    
+    try:
+        weight = float(update.message.text)
+        if weight < 30 or weight > 300:
+            await update.message.reply_text(
+                "لطفاً وزن معتبری بین 30 تا 300 کیلوگرم وارد کنید:", 
+                reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+            )
+            return GET_WEIGHT
+        
+        context.user_data['weight'] = weight
+        
+        # نمایش اطلاعات ثبت شده
+        user_info = f"""✅ اطلاعات شما ثبت شد:
+👤 نام: {context.user_data['name']}
+👥 نام‌خانوادگی: {context.user_data['family']}
+🎂 سن: {context.user_data['age']}
+💼 شغل: {context.user_data['job']}
+📏 قد: {context.user_data['height']} سانتی‌متر
+⚖️ وزن: {context.user_data['weight']} کیلوگرم"""
+
+        await update.message.reply_text(user_info)
+        
+        package_type = context.user_data.get('package_type')
+        rehab_type = context.user_data.get('rehab_type')
+        
+        if rehab_type == 'corrective':
+            # حرکات اصلاحی - رفتن به صفحه عکس
+            message = """📸 لطفاً از 4 زاویه از بدن خود عکس بگیرید به شکلی که دوربین روبروی قفسه سینه باشد.
+
+نکته: یک وسیله به بلندی 10 سانتی‌متر دقیقاً در کنار خودتون گذاشته که در عکس معلوم شود برای ارزیابی با نرم‌افزار"""
+
+            keyboard = [
+                ["تایید و پرداخت", "اطلاعات پکیج"],
+                ["برگشت به منوی اصلی"]
+            ]
+            reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+            await update.message.reply_text(message, reply_markup=reply_markup)
+            return CORRECTIVE_MENU
+            
+        elif rehab_type == 'rehabilitation':
+            # بازتوانی - رفتن به صفحه آسیب
+            return await ask_rehab_injury_type(update, context)
+            
+        elif package_type == 'weightloss':
+            keyboard = [["بله", "خیر"], ["برگشت به مرحله قبل"]]
+            reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+            await update.message.reply_text(
+                "آیا آسیبی دارید؟",
+                reply_markup=reply_markup
+            )
+            return INJURY_INFO
+        else:  # fitness
+            keyboard = [["بله", "خیر"], ["برگشت به مرحله قبل"]]
+            reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+            await update.message.reply_text(
+                "آیا تا به حال تمرین داشته‌اید؟",
+                reply_markup=reply_markup
+            )
+            return TRAINING_EXPERIENCE
+            
+    except ValueError:
+        await update.message.reply_text(
+            "لطفاً وزن را به صورت عدد وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_WEIGHT
+
+# پکیج لاغری - مدیریت آسیب
+async def handle_injury_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        await update.message.reply_text(
+            "لطفاً وزن خود را وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_WEIGHT
+    
+    if text == "بله":
+        await update.message.reply_text(
+            "لطفاً آسیب خود را توضیح دهید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return INJURY_DETAILS
+    else:
+        context.user_data['injury_info'] = 'ندارد'
+        return await show_weightloss_packages(update, context)
+
+async def handle_injury_details(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        keyboard = [["بله", "خیر"], ["برگشت به مرحله قبل"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(
+            "آیا آسیبی دارید؟",
+            reply_markup=reply_markup
+        )
+        return INJURY_INFO
+    
+    context.user_data['injury_info'] = text
+    return await show_weightloss_packages(update, context)
+
+# نمایش پکیج‌های لاغری
+async def show_weightloss_packages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [["پکیج اقتصادی", "پکیج پریمیوم", "اطلاعات پکیج ها"], ["برگشت به مرحله قبل"]]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text(
+        "لطفاً یک پکیج را انتخاب کنید:",
+        reply_markup=reply_markup
+    )
+    return PACKAGE_SELECTION
+
+# پکیج تناسب اندام - مدیریت تجربه تمرینی
+async def handle_training_experience(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        await update.message.reply_text(
+            "لطفاً وزن خود را وارد کنید:", 
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return GET_WEIGHT
+    
+    if text == "بله":
+        keyboard = [["کمتر از یکسال", "بیشتر از یکسال", "چندین سال"], ["برگشت به مرحله قبل"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(
+            "چه مدت است تمرین میکنید؟",
+            reply_markup=reply_markup
+        )
+        return TRAINING_DURATION
+    else:
+        context.user_data['training_experience'] = 'ندارد'
+        return await ask_training_sessions(update, context)
+
+async def handle_training_duration(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        keyboard = [["بله", "خیر"], ["برگشت به مرحله قبل"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(
+            "آیا تا به حال تمرین داشته‌اید؟",
+            reply_markup=reply_markup
+        )
+        return TRAINING_EXPERIENCE
+    
+    context.user_data['training_duration'] = text
+    return await ask_training_sessions(update, context)
+
+async def ask_training_sessions(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [["دو جلسه", "سه جلسه", "چهار جلسه"], ["برگشت به مرحله قبل"]]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text(
+        "چند روز در هفته می‌خواهید تمرین کنید؟",
+        reply_markup=reply_markup
+    )
+    return TRAINING_SESSIONS
+
+async def handle_training_sessions(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        if context.user_data.get('training_experience') == 'ندارد':
+            return await ask_training_sessions(update, context)
+        else:
+            keyboard = [["کمتر از یکسال", "بیشتر از یکسال", "چندین سال"], ["برگشت به مرحله قبل"]]
+            reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+            await update.message.reply_text(
+                "چه مدت است تمرین میکنید؟",
+                reply_markup=reply_markup
+            )
+            return TRAINING_DURATION
+    
+    context.user_data['training_sessions'] = text
+    
+    keyboard = [["بله", "خیر"], ["برگشت به مرحله قبل"]]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text(
+        "آیا آسیبی دارید؟",
+        reply_markup=reply_markup
+    )
+    return INJURY_INFO
+
+# مدیریت آسیب برای تناسب اندام - مشکل دوم حل شد
+async def handle_fitness_injury_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        return await ask_training_sessions(update, context)
+    
+    if text == "بله":
+        await update.message.reply_text(
+            "لطفاً آسیب خود را توضیح دهید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return FITNESS_INJURY_DETAILS
+    else:
+        context.user_data['injury_info'] = 'ندارد'
+        return await show_fitness_packages(update, context)
+
+async def handle_fitness_injury_details(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        keyboard = [["بله", "خیر"], ["برگشت به مرحله قبل"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(
+            "آیا آسیبی دارید؟",
+            reply_markup=reply_markup
+        )
+        return INJURY_INFO
+    
+    context.user_data['injury_info'] = text
+    return await show_fitness_packages(update, context)
+
+# نمایش پکیج‌های تناسب اندام
+async def show_fitness_packages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        ["پکیج اقتصادی", "پکیج اختصاصی", "پکیج پریمیوم"],
+        ["اطلاعات پکیج ها", "برگشت به مرحله قبل"]
+    ]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text(
+        "لطفاً یک پکیج را انتخاب کنید:",
+        reply_markup=reply_markup
+    )
+    return PACKAGE_SELECTION
+
+# مدیریت انتخاب پکیج
+async def handle_package_selection(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    package_type = context.user_data.get('package_type')
+    
+    if text == "برگشت به مرحله قبل":
+        if package_type == 'weightloss':
+            keyboard = [["بله", "خیر"], ["برگشت به مرحله قبل"]]
+            reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+            await update.message.reply_text(
+                "آیا آسیبی دارید؟",
+                reply_markup=reply_markup
+            )
+            return INJURY_INFO
+        else:
+            return await show_fitness_packages(update, context)
+    
+    elif text == "اطلاعات پکیج ها":
+        if package_type == 'weightloss':
+            message = """📋 اطلاعات پکیج های لاغری:
+
+اکونومی:
+• برنامه تمرینی 2 الی 3 جلسه در هفته
+• ماهی یکبار ارزیابی
+• مشاوره تمرینی
+• برنامه 8 هفته‌ای
+
+پریمیوم:
+• برنامه تمرینی 3 جلسه در هفته
+• ماهی دوبار ارزیابی
+• پشتیبانی لحظه‌ای
+• برنامه تمرینی 6 الی 8 هفته"""
+
+            keyboard = [["پکیج اقتصادی", "پکیج پریمیوم"], ["برگشت به مرحله قبل"]]
+        else:  # fitness
+            message = """📋 اطلاعات پکیج های تناسب اندام:
+
+بسته اقتصادی:
+• برنامه تمرینی 2 الی 3 جلسه در هفته
+• ماهی یکبار ارزیابی
+• ماهی یکبار مشاوره تمرینی
+• برنامه 8 هفته‌ای
+
+بسته اختصاصی:
+• برنامه تمرینی بر اساس خواسته
+• ماهی دوبار ارزیابی
+• هفته‌ای یکبار سوال در مورد تمرینات
+• ماهی دوبار مشاوره تمرینی
+• برنامه 8 هفته‌ای
+
+بسته پریمیوم:
+• برنامه تمرینی اختصاصی سازی شده
+• هر هفته ارزیابی
+• بررسی حرکات با فرستادن فیلم هفته‌ای یکبار
+• برنامه 6 الی 8 هفته‌ای + پشتیبانی لحظه‌ای"""
+
+            keyboard = [["پکیج اقتصادی", "پکیج اختصاصی", "پکیج پریمیوم"], ["برگشت به مرحله قبل"]]
+        
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(message, reply_markup=reply_markup)
+        return PACKAGE_INFO
+    
+    elif text in ["پکیج اقتصادی", "پکیج پریمیوم", "پکیج اختصاصی"]:
+        context.user_data['selected_package'] = text
+        
+        if package_type == 'weightloss':
+            if text == "پکیج اقتصادی":
+                message = """💎 پکیج اقتصادی لاغری:
+
+هزینه پکیج اقتصادی 600 هزارتومان است که با 25 درصد تخفیف برای اولین ماه تنها 450 هزار تومان میباشد"""
+
+                context.user_data['payment_amount'] = "450,000"
+            else:  # پریمیوم
+                message = """💎 پکیج پریمیوم لاغری:
+
+هزینه پکیج پریمیوم 800 هزارتومان است که با 25 درصد تخفیف برای اولین ماه تنها 600 هزار تومان میباشد"""
+
+                context.user_data['payment_amount'] = "600,000"
+        else:  # fitness
+            if text == "پکیج اقتصادی":
+                message = """💎 پکیج اقتصادی تناسب اندام:
+
+هزینه پکیج اقتصادی 600 هزارتومان است که با 25 درصد تخفیف برای اولین ماه تنها 450 هزار تومان میباشد"""
+
+                context.user_data['payment_amount'] = "450,000"
+            elif text == "پکیج اختصاصی":
+                message = """💎 پکیج اختصاصی تناسب اندام:
+
+هزینه اصلی پکیج اختصاصی 750 هزار تومان که با تخفیف 26 درصد برای اولین ماه تنها 550 هزار تومان میباشد"""
+
+                context.user_data['payment_amount'] = "550,000"
+            else:  # پریمیوم
+                message = """💎 پکیج پریمیوم تناسب اندام:
+
+هزینه این برنامه متغیر بین 900 تا 1200 نسبت به برنامه شما میباشد که با تخفیف 20 الی 22 درصدی فقط برای ماه اول قیمت پکیج بین 700 تا 950 هزار تومان میباشد"""
+
+                context.user_data['payment_amount'] = "700,000-950,000"
+        
+        keyboard = [["پرداخت", "انصراف و برگشت به منوی اصلی"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(message, reply_markup=reply_markup)
+        return PAYMENT_CONFIRMATION
+    
+    return PACKAGE_SELECTION
+
+# تایید پرداخت
+async def handle_payment_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "انصراف و برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    if text == "پرداخت":
+        payment_amount = context.user_data.get('payment_amount', '0')
+        
+        message = f"""💳 اطلاعات پرداخت:
+
+🏦 بانک: {BANK_NAME}
+👤 به نام: {ACCOUNT_NAME}
+🔢 شماره حساب: `{BANK_ACCOUNT}`
+💰 مبلغ: {payment_amount} تومان
+
+⚠️ لطفاً پس از پرداخت، فیش واریزی را ارسال کنید."""
+
+        await update.message.reply_text(
+            message,
+            reply_markup=ReplyKeyboardRemove(),
+            parse_mode='Markdown'
+        )
+        
+        await update.message.reply_text(
+            "📤 لطفاً فیش واریزی را ارسال کنید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return PAYMENT
+    
+    return PAYMENT_CONFIRMATION
+
+# مدیریت پرداخت و دریافت فیش
+async def handle_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    if update.message.photo:
+        user = update.message.from_user
+        
+        save_request(
+            user.id,
+            context.user_data.get('package_type'),
+            {
+                'name': context.user_data.get('name'),
+                'family': context.user_data.get('family'),
+                'age': context.user_data.get('age'),
+                'job': context.user_data.get('job'),
+                'height': context.user_data.get('height'),
+                'weight': context.user_data.get('weight')
+            },
+            context.user_data.get('injury_info', {}),
+            {
+                'experience': context.user_data.get('training_experience'),
+                'duration': context.user_data.get('training_duration'),
+                'sessions': context.user_data.get('training_sessions')
+            },
+            context.user_data.get('selected_package'),
+            context.user_data.get('payment_amount')
+        )
+        
+        user_info = f"""👤 کاربر: {user.first_name} {user.last_name or ''}
+📦 پکیج: {context.user_data.get('package_type')} - {context.user_data.get('selected_package')}
+💰 مبلغ: {context.user_data.get('payment_amount')}"""
+        
+        await send_to_admin(context, "✅ درخواست جدید با فیش پرداخت:", user_info, user.username)
+        
+        await update.message.reply_text(
+            "✅ فیش پرداخت شما دریافت شد. مدت زمان تحویل برنامه حدوداً 1 هفته میباشد، و کارشناس ما با شما در ارتباط خواهد بود.",
+            reply_markup=ReplyKeyboardMarkup([["ادامه"]], resize_keyboard=True)
+        )
+        return PHOTOS
+    
+    else:
+        await update.message.reply_text("لطفاً فیش واریزی را ارسال کنید:")
+        return PAYMENT
+
+# دریافت عکس‌ها
+async def handle_photos(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "ادامه":
+        await update.message.reply_text(
+            "📸 لطفاً از 4 جهت عکس از خودتون ارسال بفرمایید\n\nنکته: یک وسیله به بلندی 10 سانتی‌متر دقیقاً در کنار خودتون گذاشته که در عکس معلوم شود برای ارزیابی با نرم‌افزار",
+            reply_markup=ReplyKeyboardMarkup([["انجام شد"]], resize_keyboard=True)
+        )
+        return PHOTOS
+    
+    if text == "انجام شد" or update.message.photo:
+        await update.message.reply_text(
+            "✅ با تشکر از شما\n\nکارشناس ما پس از بررسی عکس‌ها با شما تماس خواهد گرفت.",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return MAIN_MENU
+    
+    return PHOTOS
+
+# حرکات اصلاحی و بازتوانی
+async def handle_rehab_selection(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    if text == "حرکات اصلاحی":
+        context.user_data['rehab_type'] = 'corrective'
+        await update.message.reply_text(
+            "لطفاً نام خود را وارد کنید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return GET_NAME
+    
+    elif text == "بازتوانی":
+        context.user_data['rehab_type'] = 'rehabilitation'
+        await update.message.reply_text(
+            "لطفاً نام خود را وارد کنید:",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return GET_NAME
+
+# حرکات اصلاحی - منوی اصلی
+async def handle_corrective_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    elif text == "اطلاعات پکیج":
+        message = """📋 اطلاعات پکیج حرکات اصلاحی:
+
+• برنامه اصلاحی بر اساس ناهنجاری تشخیص داده شده
+• ماهی یک الی دوبار ارزیابی با نرم‌افزار های تخصصی
+• مشاوره لحظه‌ای
+• برنامه 4 هفته‌ای
+
+💰 هزینه متغیر بر اساس مشکلات اندام: 
+800 تا 1,500 هزارتومان میباشد که با تخفیف 20 الی 25 درصد برای ماه اول 600 الی 1200 هزار تومان میباشد"""
+
+        keyboard = [
+            ["تایید و پرداخت"],
+            ["برگشت به مرحله قبل"]
+        ]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(message, reply_markup=reply_markup)
+        return CORRECTIVE_MENU
+    
+    elif text == "تایید و پرداخت" or text == "پرداخت":
+        context.user_data['selected_package'] = 'corrective'
+        context.user_data['payment_amount'] = "400,000"
+        
+        message = f"""💳 اطلاعات پرداخت بیعانه حرکات اصلاحی:
+
+🏦 بانک: {BANK_NAME}
+👤 به نام: {ACCOUNT_NAME}
+🔢 شماره حساب: `{BANK_ACCOUNT}`
+💰 مبلغ بیعانه: 400,000 تومان
+
+⚠️ در صورت پرداخت، فیش را ارسال بفرمایید."""
+
+        await update.message.reply_text(
+            message,
+            reply_markup=ReplyKeyboardRemove(),
+            parse_mode='Markdown'
+        )
+        
+        await update.message.reply_text(
+            "📤 لطفاً پس از پرداخت، فیش واریزی را ارسال کنید.",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return PAYMENT
+    
+    return CORRECTIVE_MENU
+
+# بازتوانی - پرسش نوع آسیب
+async def ask_rehab_injury_type(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        ["کمر", "زانو", "مچ پا"],
+        ["شانه", "دیگر موارد"],
+        ["برگشت به منوی اصلی"]
+    ]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text("آسیب شما کدام مورد است؟", reply_markup=reply_markup)
+    return REHAB_INJURY_TYPE
+
+async def handle_rehab_injury_type(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    context.user_data['injury_type'] = text
+    
+    keyboard = [["بلی", "خیر"], ["برگشت به مرحله قبل"]]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text("آیا دکتر رفته‌اید؟", reply_markup=reply_markup)
+    return REHAB_DOCTOR_VISIT
+
+async def handle_rehab_doctor_visit(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        return await ask_rehab_injury_type(update, context)
+    
+    elif text == "خیر":
+        await update.message.reply_text(
+            "⚠️ لطفاً اول به دکتر مراجعه کنید و به سلامتی خودتان اهمیت دهید.",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return MAIN_MENU
+    
+    elif text == "بلی":
+        await update.message.reply_text(
+            "تشخیص دکتر برای آسیب شما چه بوده است؟",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به مرحله قبل"]], resize_keyboard=True)
+        )
+        return REHAB_DIAGNOSIS
+
+async def handle_rehab_diagnosis(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        keyboard = [["بلی", "خیر"], ["برگشت به مرحله قبل"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text("آیا دکتر رفته‌اید؟", reply_markup=reply_markup)
+        return REHAB_DOCTOR_VISIT
+    
+    context.user_data['diagnosis'] = text
+    
+    keyboard = [["پکیج اقتصادی", "پکیج پریمیوم", "اطلاعات پکیج ها"], ["برگشت به منوی اصلی"]]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    await update.message.reply_text(
+        "لطفاً یک پکیج را انتخاب کنید:",
+        reply_markup=reply_markup
+    )
+    return REHAB_PACKAGE_SELECTION
+
+# مدیریت پکیج‌های بازتوانی
+async def handle_rehab_package_selection(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    elif text == "اطلاعات پکیج ها":
+        message = """📋 اطلاعات پکیج های بازتوانی:
+
+اکونومی:
+• تمرینات توانبخشی برای 2 جلسه در هفته
+• ماهی 2 بار ارزیابی
+• مشاوره تمرینی 1 بار در ماه
+
+پریمیوم:
+• ارزیابی اولیه
+• تمرینات برای 3 جلسه در هفته
+• ماهی 4 بار ارزیابی
+• هفته‌ای یکبار مشاوره تمرینی
+• پشتیبانی لحظه‌ای
+• برنامه بر اساس ارزیابی های ماهانه"""
+
+        keyboard = [["پکیج اقتصادی", "پکیج پریمیوم"], ["برگشت به منوی اصلی"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(message, reply_markup=reply_markup)
+        return REHAB_PACKAGE_INFO
+    
+    elif text in ["پکیج اقتصادی", "پکیج پریمیوم"]:
+        context.user_data['selected_package'] = text
+        
+        if text == "پکیج اقتصادی":
+            message = """💎 پکیج اقتصادی بازتوانی:
+
+هزینه اصلی پکیج 700 هزار تومان و با 25 درصد تخفیف فقط برای اولین ماه فقط 550 هزار تومان"""
+
+            context.user_data['payment_amount'] = "550,000"
+            context.user_data['deposit_amount'] = "450,000"
+        else:  # پریمیوم
+            message = """💎 پکیج پریمیوم بازتوانی:
+
+هزینه اصلی برنامه 1,400 هزارتومان میباشد اما با 20 درصد تخفیف برای ماه اول تنها 1,100 هزارتومان پرداخت"""
+
+            context.user_data['payment_amount'] = "1,100,000"
+            context.user_data['deposit_amount'] = "600,000"
+        
+        keyboard = [["پرداخت", "برگشت به مرحله قبل"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(message, reply_markup=reply_markup)
+        return REHAB_PAYMENT_CONFIRMATION
+    
+    return REHAB_PACKAGE_SELECTION
+
+# تایید پرداخت بازتوانی
+async def handle_rehab_payment_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به مرحله قبل":
+        keyboard = [["پکیج اقتصادی", "پکیج پریمیوم", "اطلاعات پکیج ها"], ["برگشت به منوی اصلی"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(
+            "لطفاً یک پکیج را انتخاب کنید:",
+            reply_markup=reply_markup
+        )
+        return REHAB_PACKAGE_SELECTION
+    
+    if text == "پرداخت":
+        deposit_amount = context.user_data.get('deposit_amount', '450,000')
+        
+        message = f"""💳 اطلاعات پرداخت بیعانه بازتوانی:
+
+🏦 بانک: {BANK_NAME}
+👤 به نام: {ACCOUNT_NAME}
+🔢 شماره حساب: `{BANK_ACCOUNT}`
+💰 مبلغ بیعانه: {deposit_amount} تومان
+
+⚠️ در صورت پرداخت، فیش را ارسال بفرمایید."""
+
+        await update.message.reply_text(
+            message,
+            reply_markup=ReplyKeyboardRemove(),
+            parse_mode='Markdown'
+        )
+        
+        await update.message.reply_text(
+            "📤 لطفاً پس از پرداخت، فیش واریزی را ارسال کنید.",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return PAYMENT
+    
+    return REHAB_PAYMENT_CONFIRMATION
+
+# VIP-PRI
+async def handle_vip_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    elif text == "ادامه":
+        message = """💎 اطلاعات پکیج VIP-PRI:
+
+• ارزیابی اولیه (حضوری)
+• ارزیابی ثانویه (حضوری)
+• تمرینات تخصصی و شخصی سازی شده و دقیق (در منزل)"""
+
+        keyboard = [["هزینه پکیج", "پرداخت"], ["برگشت به منوی اصلی"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(message, reply_markup=reply_markup)
+        return VIP_PACKAGE_INFO
+
+async def handle_vip_package_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    
+    if text == "برگشت به منوی اصلی":
+        return await start(update, context)
+    
+    elif text == "هزینه پکیج":
+        message = """💰 هزینه پکیج VIP-PRI:
+
+این پکیج به صورت جلسه‌ای میباشد:
+
+• هزینه ارزیابی: 1,200 هزارتومان 
+  (با تخفیف 25% برای اولین ماه: 900 هزار تومان)
+
+• تمرینات PRI جلسه‌ای: 1,500 هزارتومان
+  (با تخفیف 20%: 1,200 هزارتومان)
+
+💎 اگر تمایل به رزرو این پکیج دارید، مبلغ بیعانه با هزینه 600 هزارتومان جهت قرار گیری در صف و رزرو این پکیج پرداخت کرده و کارشناس ما برای ارزیابی و جلسات کلاس با شما تماس خواهند گرفت"""
+
+        keyboard = [["تایید و پرداخت"], ["برگشت به مرحله قبل"]]
+        reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        await update.message.reply_text(message, reply_markup=reply_markup)
+        return VIP_PACKAGE_INFO
+    
+    elif text == "پرداخت" or text == "تایید و پرداخت":
+        context.user_data['selected_package'] = 'vip_pri'
+        context.user_data['payment_amount'] = "600,000"
+        
+        message = f"""💳 اطلاعات پرداخت بیعانه VIP-PRI:
+
+🏦 بانک: {BANK_NAME}
+👤 به نام: {ACCOUNT_NAME}
+🔢 شماره حساب: `{BANK_ACCOUNT}`
+💰 مبلغ بیعانه: 600,000 تومان
+
+⚠️ در صورت پرداخت، فیش را ارسال بفرمایید."""
+
+        await update.message.reply_text(
+            message,
+            reply_markup=ReplyKeyboardRemove(),
+            parse_mode='Markdown'
+        )
+        
+        await update.message.reply_text(
+            "📤 لطفاً پس از پرداخت، فیش واریزی را ارسال کنید.",
+            reply_markup=ReplyKeyboardMarkup([["برگشت به منوی اصلی"]], resize_keyboard=True)
+        )
+        return PAYMENT
+    
+    return VIP_PACKAGE_INFO
+
+def main():
+    init_database()
+    
+    application = Application.builder().token(BOT_TOKEN).build()
+    
+    conv_handler = ConversationHandler(
+        entry_points=[CommandHandler('start', start)],
+        states={
+            MAIN_MENU: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_main_menu)],
+            CONSULTATION: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_consultation)],
+            GET_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)],
+            GET_FAMILY: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_family)],
+            GET_AGE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_age)],
+            GET_JOB: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_job)],
+            GET_HEIGHT: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_height)],
+            GET_WEIGHT: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_weight)],
+            INJURY_INFO: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_injury_info)],
+            INJURY_DETAILS: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_injury_details)],
+            TRAINING_EXPERIENCE: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_training_experience)],
+            TRAINING_DURATION: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_training_duration)],
+            TRAINING_SESSIONS: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_training_sessions)],
+            PACKAGE_SELECTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_package_selection)],
+            PAYMENT_CONFIRMATION: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_payment_confirmation)],
+            PAYMENT: [MessageHandler(filters.TEXT | filters.PHOTO, handle_payment)],
+            PHOTOS: [MessageHandler(filters.TEXT | filters.PHOTO, handle_photos)],
+            REHAB_SELECTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_rehab_selection)],
+            VIP_INFO: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_vip_info)],
+            CORRECTIVE_MENU: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_corrective_menu)],
+            REHAB_INJURY_TYPE: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_rehab_injury_type)],
+            REHAB_DOCTOR_VISIT: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_rehab_doctor_visit)],
+            REHAB_DIAGNOSIS: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_rehab_diagnosis)],
+            REHAB_PACKAGE_SELECTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_rehab_package_selection)],
+            REHAB_PACKAGE_INFO: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_rehab_package_selection)],
+            REHAB_PAYMENT_CONFIRMATION: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_rehab_payment_confirmation)],
+            PACKAGE_INFO: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_package_selection)],
+            VIP_PACKAGE_INFO: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_vip_package_info)],
+            FITNESS_INJURY_DETAILS: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_fitness_injury_details)],
+        },
+        fallbacks=[CommandHandler('start', start)]
+    )
+    
+    application.add_handler(conv_handler)
+    
+    print("🤖 ربات در حال اجراست...")
+    application.run_polling()
+
+if __name__ == '__main__':
+    main()
